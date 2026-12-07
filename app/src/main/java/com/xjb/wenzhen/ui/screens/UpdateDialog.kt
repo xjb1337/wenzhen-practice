@@ -20,9 +20,9 @@ import com.xjb.wenzhen.ui.components.NoticeBanner
 
 fun cleanUpdateNotes(notes: String): String = notes.lineSequence().joinToString("\n") { raw ->
     raw.trimStart()
-        .replace(Regex("^#{1,6}\\s*"), "")
+        .replace(MARKDOWN_HEADING_REGEX, "")
         .replace("**", "")
-        .replace(Regex("^-\\s*"), "• ")
+        .replace(MARKDOWN_BULLET_REGEX, "• ")
 }.trim()
 
 @Composable
@@ -100,3 +100,6 @@ fun UpdateDialog(
         },
     )
 }
+
+private val MARKDOWN_HEADING_REGEX = Regex("^#{1,6}\\s*")
+private val MARKDOWN_BULLET_REGEX = Regex("^-\\s*")

@@ -8,10 +8,15 @@ import com.xjb.wenzhen.data.model.MessageDeliveryState
 import com.xjb.wenzhen.data.model.MessageRole
 import com.xjb.wenzhen.data.model.PatientPersonality
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 
 /** 内置病例的离线教学路径，不向任何网络服务发送内容。 */
 object OfflinePracticeService {
     private const val UNKNOWN_ANSWER = "这个我说不太清楚，您再具体问问我。"
+    private val DURATION_KEYWORDS = listOf("多久", "什么时候", "几天", "多长")
+    private val PAST_HISTORY_KEYWORDS = listOf("既往", "以前", "病史", "慢性病", "手术", "过敏", "用药", "服药", "吃药")
+    private val OCCUPATION_KEYWORDS = listOf("职业", "工作")
+    private val latinPatternCache = ConcurrentHashMap<String, Regex>()
 
     fun patientReply(
         medicalCase: MedicalCase,
@@ -46,12 +51,12 @@ object OfflinePracticeService {
 
         val sentenceLimit = if (availablePersonality == PatientPersonality.IMPATIENT) 1 else 2
         val matched = when {
-            listOf("多久", "什么时候", "几天", "多长").any(question::contains) ->
+            DURATION_KEYWORDS.any(question::contains) ->
                 concise(medicalCase.presentIllness, sentences = 1)
-            listOf("既往", "以前", "病史", "慢性病", "手术", "过敏", "用药", "服药", "吃药").any(question::contains) ->
+            PAST_HISTORY_KEYWORDS.any(question::contains) ->
                 concise(medicalCase.pastHistory, sentences = sentenceLimit)
             SensitiveTopic.SMOKING.matches(question) || SensitiveTopic.ALCOHOL.matches(question) ||
-                listOf("职业", "工作").any(question::contains) ->
+                OCCUPATION_KEYWORDS.any(question::contains) ->
                 concise(medicalCase.personalHistory, sentences = sentenceLimit)
             SensitiveTopic.FAMILY.matches(question) ->
                 concise(medicalCase.familyHistory, sentences = sentenceLimit)
@@ -143,7 +148,9 @@ object OfflinePracticeService {
         }
         val terms = listOf(canonicalItem) + findingTerms[canonicalItem].orEmpty()
         val latinPatterns = terms.filter(latinTerm::matches).map { term ->
-            Regex("(?<![a-z0-9])${Regex.escape(term)}(?![a-z0-9])")
+            latinPatternCache.computeIfAbsent(term) {
+                Regex("(?<![a-z0-9])${Regex.escape(it)}(?![a-z0-9])")
+            }
         }
         val textTerms = terms.filterNot(latinTerm::matches)
         val findings = when (requestType) {

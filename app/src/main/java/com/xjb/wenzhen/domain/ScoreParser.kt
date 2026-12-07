@@ -62,7 +62,27 @@ data class ScoreResult(
 }
 
 object ScoreParser {
+    private val listSplitPattern = Regex("[\\n；;、]")
+
     fun parse(raw: String): ScoreResult = parse(raw, requireBreakdown = false)
+
+    /** 统计页轻量快速路径：只提取 missedQuestions，跳过分项/证据/点评等无关字段。 */
+    fun extractMissedQuestions(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith('{')) {
+            return try {
+                parse(raw).missedQuestions
+            } catch (_: ScoreParseException) {
+                emptyList()
+            }
+        }
+        return try {
+            val json = JSONObject(trimmed)
+            readStringList(json, "missedQuestions", "missedPoints", "遗漏问题", "遗漏要点")
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     /** 读取历史评分时沿用存档总分。缺失的分项不补成 0 分。 */
     fun parseStored(raw: String, savedTotal: Int): ScoreResult? = try {
@@ -262,7 +282,7 @@ object ScoreParser {
                 }
             }
             if (value is String && value.isNotBlank()) {
-                return value.split(Regex("[\\n；;、]"))
+                return value.split(listSplitPattern)
                     .map { it.trim().removePrefix("-").trim() }
                     .filter { it.isNotEmpty() }
             }

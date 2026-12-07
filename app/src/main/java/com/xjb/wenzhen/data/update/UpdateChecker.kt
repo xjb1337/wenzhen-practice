@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit
  * OkHttp 解析时会规范化路径中的 `..`，所以除了检查解析后的 pathSegments，
  * 还必须检查原始字符串中是否含 `..` 或 `%2e`。
  */
+private val RELEASE_TAG_PATTERN = Regex("^v\\d+\\.\\d+\\.\\d+$")
+
 internal fun isTrustedApkUrl(raw: String): Boolean {
     val lower = raw.lowercase(Locale.ROOT)
     if (".." in lower || "%2e" in lower) return false
@@ -34,7 +36,7 @@ internal fun isTrustedApkUrl(raw: String): Boolean {
         segments[1] == "wenzhen-practice" &&
         segments[2] == "releases" &&
         segments[3] == "download" &&
-        Regex("^v\\d+\\.\\d+\\.\\d+$").matches(segments[4]) &&
+        RELEASE_TAG_PATTERN.matches(segments[4]) &&
         segments[5] == "wenzhen-practice.apk"
 }
 

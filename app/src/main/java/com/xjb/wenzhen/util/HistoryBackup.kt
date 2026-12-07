@@ -88,7 +88,7 @@ object HistoryBackup {
             totalScore = fields.optInt("totalScore"),
             initialDiagnosis = fields.optString("initialDiagnosis"),
             diagnosisBasis = fields.optString("diagnosisBasis"),
-            createdAt = fields.optString("createdAt").toLongOrNull() ?: fields.optLong("createdAt", importedAt),
+            createdAt = fields.optString("createdAt").toLongOrNull() ?: importedAt,
             patientPersonality = fields.optString("patientPersonality", "COOPERATIVE"),
             encounterType = fields.optString("encounterType", "OUTPATIENT"),
             treatmentAnswer = fields.optString("treatmentAnswer"),

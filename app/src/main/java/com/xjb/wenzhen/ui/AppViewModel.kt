@@ -29,13 +29,10 @@ import com.xjb.wenzhen.domain.CaseGenerationSelection
 import com.xjb.wenzhen.domain.DOCTOR_OPENING_LINE
 import com.xjb.wenzhen.domain.OfflinePracticeService
 import com.xjb.wenzhen.domain.ReferenceCarePlanBuilder
-import com.xjb.wenzhen.domain.RuleScoreCalculator
 import com.xjb.wenzhen.domain.ScoreParser
-import com.xjb.wenzhen.domain.ScoreParseException
 import com.xjb.wenzhen.domain.StatsCalculator
 import com.xjb.wenzhen.domain.StatsRecord
 import com.xjb.wenzhen.domain.ScoreResult
-import com.xjb.wenzhen.domain.ScoreService
 import com.xjb.wenzhen.ui.theme.AppTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -59,8 +56,6 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
@@ -88,20 +83,30 @@ class AppViewModel(
 
     private val statsRefresh = MutableStateFlow(0)
 
+    private val missedQuestionsCache = HashMap<Long, Pair<String, List<String>>>()
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val statsState: StateFlow<StatsUiState> = statsRefresh
         .flatMapLatest {
-            flow { emitAll(container.consultationRepository.observeScores()) }
+            container.consultationRepository.observeScores()
                 .distinctUntilChanged()
                 .mapLatest { rows ->
+                    val currentIds = HashSet<Long>(rows.size * 2)
                     val records = rows.map { row ->
                         currentCoroutineContext().ensureActive()
-                        val missed = try {
-                            ScoreParser.parse(row.scoreJson).missedQuestions
-                        } catch (_: ScoreParseException) {
-                            emptyList()
+                        currentIds.add(row.id)
+                        val cached = missedQuestionsCache[row.id]
+                        val missed = if (cached != null && cached.first == row.scoreJson) {
+                            cached.second
+                        } else {
+                            ScoreParser.extractMissedQuestions(row.scoreJson).also {
+                                missedQuestionsCache[row.id] = row.scoreJson to it
+                            }
                         }
                         StatsRecord(row.id, row.department, row.totalScore, row.createdAt, missed)
+                    }
+                    if (missedQuestionsCache.size > currentIds.size) {
+                        missedQuestionsCache.keys.retainAll(currentIds)
                     }
                     val ready: StatsUiState = StatsUiState.Ready(StatsCalculator.calculate(records))
                     ready
@@ -536,22 +541,21 @@ class AppViewModel(
                 if (_uiState.value.offlineMode) {
                     val reply = OfflinePracticeService.patientReply(medicalCase, conversation, personality)
                     _uiState.update { latest ->
-                        if (generation != patientReplyGeneration) return@update latest
                         finishPatientReply(
                             latest = latest,
                             caseId = medicalCase.id,
                             doctorIndex = doctorIndex,
                             generation = generation,
                             reply = reply,
-                        ).copy(
-                            lastReplyMillis = System.currentTimeMillis() - startedAt,
-                            lastReplyTokens = (conversation.sumOf { it.content.length } + reply.length) / 2,
-                            requestNotice = null,
+                            elapsedMillis = System.currentTimeMillis() - startedAt,
+                            estimatedTokens = (conversation.sumOf { it.content.length } + reply.length) / 2,
                         )
                     }
                     scheduleDraftSave()
                     return@launch
                 }
+                val pendingDelta = StringBuilder()
+                var lastUiFlushAt = 0L
                 val reply = container.patientChatService.replyStreaming(
                     config = config,
                     medicalCase = medicalCase,
@@ -560,36 +564,35 @@ class AppViewModel(
                     encounterType = encounterType,
                     onDelta = { delta ->
                         if (delta.isNotEmpty()) {
-                            _uiState.update { latest ->
-                                applyPatientDelta(
-                                    latest = latest,
-                                    caseId = medicalCase.id,
-                                    doctorIndex = doctorIndex,
-                                    generation = generation,
-                                    delta = delta,
-                                )
+                            pendingDelta.append(delta)
+                            val now = System.nanoTime()
+                            // 首字立即上屏；高频后续 token 每 32ms 合批刷新一次，避免逐 token 全量拷贝消息列表触发 Compose 重组。
+                            if (lastUiFlushAt == 0L || now - lastUiFlushAt >= STREAM_UI_FLUSH_INTERVAL_NANOS) {
+                                val chunk = pendingDelta.toString()
+                                pendingDelta.setLength(0)
+                                lastUiFlushAt = now
+                                _uiState.update { latest ->
+                                    applyPatientDelta(
+                                        latest = latest,
+                                        caseId = medicalCase.id,
+                                        doctorIndex = doctorIndex,
+                                        generation = generation,
+                                        delta = chunk,
+                                    )
+                                }
                             }
-                            // 流式片段不逐条落草稿：收尾或失败时会统一保存一次，
-                            // 避免每个 token 都取消/重启防抖任务。
                         }
                     },
                 )
-                if (reply.isBlank()) {
-                    throw IllegalStateException("患者没有返回内容，请重新询问。")
-                }
                 _uiState.update { latest ->
-                    if (generation != patientReplyGeneration) return@update latest
-                    val updated = finishPatientReply(
+                    finishPatientReply(
                         latest = latest,
                         caseId = medicalCase.id,
                         doctorIndex = doctorIndex,
                         generation = generation,
                         reply = reply,
-                    )
-                    updated.copy(
-                        lastReplyMillis = System.currentTimeMillis() - startedAt,
-                        lastReplyTokens = (conversation.sumOf { it.content.length } + reply.length) / 2,
-                        requestNotice = null,
+                        elapsedMillis = System.currentTimeMillis() - startedAt,
+                        estimatedTokens = (conversation.sumOf { it.content.length } + reply.length) / 2,
                     )
                 }
                 scheduleDraftSave()
@@ -634,11 +637,7 @@ class AppViewModel(
                 content = delta,
                 deliveryState = MessageDeliveryState.SENDING,
             )
-            if (patientIndex <= updated.size) {
-                updated.add(patientIndex, draft)
-            } else {
-                updated.add(draft)
-            }
+            updated.add(patientIndex.coerceAtMost(updated.size), draft)
         }
         return latest.copy(messages = updated, isPatientTyping = true)
     }
@@ -649,6 +648,8 @@ class AppViewModel(
         doctorIndex: Int,
         generation: Long,
         reply: String,
+        elapsedMillis: Long,
+        estimatedTokens: Int,
     ): AppUiState {
         if (latest.activeCase?.id != caseId || generation != patientReplyGeneration) return latest
         val updated = latest.messages.toMutableList()
@@ -663,21 +664,22 @@ class AppViewModel(
                 deliveryState = MessageDeliveryState.SENT,
             )
         } else {
-            val patient = ChatMessage(
-                role = MessageRole.PATIENT,
-                content = reply,
-                deliveryState = MessageDeliveryState.SENT,
+            updated.add(
+                patientIndex.coerceAtMost(updated.size),
+                ChatMessage(
+                    role = MessageRole.PATIENT,
+                    content = reply,
+                    deliveryState = MessageDeliveryState.SENT,
+                ),
             )
-            if (patientIndex <= updated.size) {
-                updated.add(patientIndex, patient)
-            } else {
-                updated.add(patient)
-            }
         }
         return latest.copy(
             messages = updated,
             isPatientTyping = false,
             chatError = null,
+            lastReplyMillis = elapsedMillis,
+            lastReplyTokens = estimatedTokens,
+            requestNotice = null,
         )
     }
 
@@ -892,31 +894,30 @@ class AppViewModel(
         _uiState.update { it.copy(isFinishing = true, finishError = null) }
         viewModelScope.launch {
             try {
-                fun localAssessment(): Pair<Result<String>, Result<ScoreResult>> {
-                    val record = runCatching {
-                        if (generateRecord) OfflinePracticeService.record(
-                            medicalCase,
-                            diagnosis,
-                            diagnosisBasis.trim(),
-                            treatmentAnswer.trim(),
-                            state.encounterType,
-                        ) else ""
-                    }
-                    val score = runCatching {
-                        OfflinePracticeService.score(
-                            medicalCase,
-                            conversation,
-                            diagnosis,
-                            treatmentAnswer.trim(),
-                            state.encounterType,
-                            diagnosisBasis.trim(),
-                        )
-                    }
-                    return record to score
+                val trimmedBasis = diagnosisBasis.trim()
+                val trimmedTreatment = treatmentAnswer.trim()
+
+                fun localAssessment(): Pair<Result<String>, ScoreResult> {
+                    val record = if (generateRecord) OfflinePracticeService.record(
+                        medicalCase,
+                        diagnosis,
+                        trimmedBasis,
+                        trimmedTreatment,
+                        state.encounterType,
+                    ) else ""
+                    val score = OfflinePracticeService.score(
+                        medicalCase,
+                        conversation,
+                        diagnosis,
+                        trimmedTreatment,
+                        state.encounterType,
+                        trimmedBasis,
+                    )
+                    return Result.success(record) to score
                 }
 
                 var switchedToOffline = false
-                val (recordResult, scoreResult) = if (_uiState.value.offlineMode) {
+                val (recordResult, score) = if (_uiState.value.offlineMode) {
                     localAssessment()
                 } else {
                     val assessment = onlineActions.async {
@@ -927,24 +928,22 @@ class AppViewModel(
                                     medicalCase = medicalCase,
                                     messages = conversation,
                                     initialDiagnosis = diagnosis,
-                                    diagnosisBasis = diagnosisBasis.trim(),
+                                    diagnosisBasis = trimmedBasis,
                                     encounterType = state.encounterType,
-                                    treatmentAnswer = treatmentAnswer.trim(),
+                                    treatmentAnswer = trimmedTreatment,
                                 ) else ""
                             }
                         }
                         val scoreTask = async {
-                            runCatching {
-                                container.scoreService.evaluate(
-                                    config = config,
-                                    medicalCase = medicalCase,
-                                    messages = conversation,
-                                    initialDiagnosis = diagnosis,
-                                    diagnosisBasis = diagnosisBasis.trim(),
-                                    encounterType = state.encounterType,
-                                    treatmentAnswer = treatmentAnswer.trim(),
-                                )
-                            }
+                            container.scoreService.evaluate(
+                                config = config,
+                                medicalCase = medicalCase,
+                                messages = conversation,
+                                initialDiagnosis = diagnosis,
+                                diagnosisBasis = trimmedBasis,
+                                encounterType = state.encounterType,
+                                treatmentAnswer = trimmedTreatment,
+                            )
                         }
                         recordTask.await() to scoreTask.await()
                     }
@@ -961,21 +960,6 @@ class AppViewModel(
 
                 val recordFailure = recordResult.exceptionOrNull()
                 val record = recordResult.getOrDefault("")
-                // ScoreService 在 LLM 超时/限流/JSON 损坏时已经返回“规则分 + AI 点评失败”；
-                // 这里只兜底意料之外的异常：本地重新计算规则分，保证分数一定能入库。
-                // 规则分本身也算不出来时异常会进入下方 catch，草稿和对话原样保留，可在结束页再次提交。
-                val score = scoreResult.getOrNull() ?: ScoreService.ruleOnly(
-                    medicalCase = medicalCase,
-                    messages = conversation,
-                    rule = RuleScoreCalculator.compute(
-                        medicalCase = medicalCase,
-                        messages = conversation,
-                        initialDiagnosis = diagnosis,
-                        diagnosisBasis = diagnosisBasis.trim(),
-                        treatmentAnswer = treatmentAnswer.trim(),
-                    ),
-                    error = scoreResult.exceptionOrNull(),
-                )
                 val createdAt = System.currentTimeMillis()
                 val entity = ConsultationEntity(
                     caseTitle = medicalCase.title,
@@ -1190,13 +1174,8 @@ class AppViewModel(
             _uiState.update { it.copy(settingsSaveError = "重新读取本机设置后即可保存。") }
             return
         }
-        val normalizedUrl = BaseUrlPolicy.normalizeHttps(baseUrl)
-        if (normalizedUrl == null) {
-            _uiState.update { it.copy(settingsSaveError = "Base URL 必须使用 HTTPS（以 https:// 开头）。") }
-            return
-        }
-        if (!BaseUrlPolicy.isOfficialEndpoint(normalizedUrl)) {
-            _uiState.update { it.copy(settingsSaveError = "请使用 DeepSeek 官方接口。") }
+        validateBaseUrlError(baseUrl)?.let { message ->
+            _uiState.update { it.copy(settingsSaveError = message) }
             return
         }
         _uiState.update { it.copy(settingsFormSaving = true, settingsSaveError = null) }
@@ -1254,22 +1233,8 @@ class AppViewModel(
             }
             return
         }
-        val normalizedUrl = BaseUrlPolicy.normalizeHttps(baseUrl)
-        if (normalizedUrl == null) {
-            _uiState.update {
-                it.copy(
-                    connectionTest = ConnectionTestUiState(
-                        message = "Base URL 必须使用 HTTPS（以 https:// 开头）。",
-                        isSuccess = false,
-                    )
-                )
-            }
-            return
-        }
-        if (!BaseUrlPolicy.isOfficialEndpoint(normalizedUrl)) {
-            _uiState.update {
-                it.copy(connectionTest = ConnectionTestUiState(message = "请使用 DeepSeek 官方接口。", isSuccess = false))
-            }
+        validateBaseUrlError(baseUrl)?.let { message ->
+            _uiState.update { it.copy(connectionTest = ConnectionTestUiState(message = message, isSuccess = false)) }
             return
         }
         val config = AppSettings(
@@ -1537,7 +1502,7 @@ class AppViewModel(
     private fun observeHistory() {
         historyJob?.cancel()
         historyJob = viewModelScope.launch {
-            flow { emitAll(container.consultationRepository.observeHistory()) }
+            container.consultationRepository.observeHistory()
                 .flowOn(Dispatchers.IO)
                 .catch { error ->
                     _uiState.update {
@@ -1591,7 +1556,7 @@ class AppViewModel(
     private fun observeSavedCases() {
         savedCaseJob?.cancel()
         savedCaseJob = viewModelScope.launch {
-            flow { emitAll(container.savedCaseRepository.observeAll()) }
+            container.savedCaseRepository.observeAll()
                 .map { saved ->
                     val generated = saved.mapNotNull { entity ->
                         if (entity.caseJson.isBlank() || BuiltInCases.byId(entity.id) != null) {
@@ -1661,8 +1626,6 @@ class AppViewModel(
                     startedAt = startedAt,
                     updatedAt = System.currentTimeMillis(),
                 )
-                // 等待锁期间可能已被 discardDraft/finishConsultation 关闭草稿保存。
-                if (!draftPersistenceEnabled) return
                 container.consultationDraftRepository.save(draft)
                 // save 挂起期间可能发生放弃草稿：旧快照不能写回界面状态。
                 if (!draftPersistenceEnabled) return
@@ -1689,7 +1652,17 @@ class AppViewModel(
     private fun friendlyMessage(error: Throwable, fallback: String): String =
         error.message?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
 
+    private fun validateBaseUrlError(baseUrl: String): String? {
+        val normalizedUrl = BaseUrlPolicy.normalizeHttps(baseUrl)
+            ?: return "Base URL 必须使用 HTTPS（以 https:// 开头）。"
+        if (!BaseUrlPolicy.isOfficialEndpoint(normalizedUrl)) {
+            return "请使用 DeepSeek 官方接口。"
+        }
+        return null
+    }
+
     companion object {
+        private const val STREAM_UI_FLUSH_INTERVAL_NANOS = 32_000_000L
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

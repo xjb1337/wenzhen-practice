@@ -349,7 +349,9 @@ object BuiltInCases {
         ),
     )
 
-    val all: List<MedicalCase> = coreCases + ExtendedBuiltInCases.all
+    val all: List<MedicalCase> by lazy { coreCases + ExtendedBuiltInCases.all }
 
-    fun byId(id: String): MedicalCase? = all.firstOrNull { it.id == id }
+    private val byIdMap: Map<String, MedicalCase> by lazy { all.associateBy { it.id } }
+
+    fun byId(id: String): MedicalCase? = byIdMap[id]
 }

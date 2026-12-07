@@ -89,7 +89,7 @@ class ClinicalDataService(
         requestType: ClinicalRequestType,
         item: String,
     ): String {
-        val result = llmClient.complete(
+        return llmClient.complete(
             config = config,
             messages = listOf(
                 LlmMessage(
@@ -101,10 +101,6 @@ class ClinicalDataService(
             jsonMode = false,
             temperature = 0.2,
         ).trim()
-        if (result.isEmpty()) {
-            throw IllegalStateException("${requestType.label}结果为空，请稍后重试。")
-        }
-        return result
     }
 }
 
@@ -229,83 +225,33 @@ object ScoreReconciler {
         score: ScoreResult,
         medicalCase: MedicalCase,
         messages: List<ChatMessage>,
-        rule: RuleScore? = null,
+        rule: RuleScore = RuleScoreCalculator.compute(
+            medicalCase = medicalCase,
+            messages = messages,
+            initialDiagnosis = "",
+        ),
     ): ScoreResult {
-        // 旧版模型 JSON 缺少 treatment 分项时 isLegacy=true，但那只是模型自报分；
-        // 只要本地规则分存在就必须覆盖，否则模型自报分直接生效、满分口径还会变成 40/20/20/20。
-        if (rule != null) {
-            val coveredPoints = rule.evidence
-                .filter { it.messageIndexes.isNotEmpty() }
-                .map { item ->
-                    val refs = item.messageIndexes.joinToString("") { "[$it]" }
-                    "${item.question}（见$refs）"
-                }
-                .distinct()
-            return score.copy(
-                coverageScore = rule.coverage,
-                techniqueScore = rule.technique,
-                communicationScore = rule.communication,
-                diagnosisScore = rule.diagnosis,
-                treatmentScore = rule.treatment,
-                totalScore = rule.total,
-                coveredPoints = coveredPoints,
-                missedQuestions = rule.missedQuestions.distinct(),
-                improvements = (score.improvements + rule.notes).distinct(),
-                evidence = rule.evidence,
-                diagnosisClues = rule.diagnosisClues,
-                isLegacy = false,
-            )
-        }
-        val evidence = QuestionCoverageAnalyzer.analyze(medicalCase, messages)
-        if (evidence.isEmpty()) return score
-        val covered = evidence.filter { it.covered }
-        val coveredQuestions = covered.map { it.question }
-        val sanitizedCovered = score.coveredPoints
-            .mapNotNull { sanitizeReference(it, messages) }
-            .distinct()
-            .take(evidence.size)
-        val missed = score.missedQuestions
-            .distinct()
-            .filterNot { missedQuestion ->
-                coveredQuestions.any { question -> related(missedQuestion, question) }
+        val coveredPoints = rule.evidence
+            .filter { it.messageIndexes.isNotEmpty() }
+            .map { item ->
+                val refs = item.messageIndexes.joinToString("") { "[$it]" }
+                "${item.question}（见$refs）"
             }
-            .take(evidence.size)
-        val coverageFloor = ((covered.size.toDouble() / evidence.size) * score.coverageMax).toInt()
-        // 问诊要点覆盖改为病例级本地规则分，模型只负责解释与建议，避免同一对话评分漂移。
-        val coverage = coverageFloor.coerceIn(0, score.coverageMax)
-        val total = (coverage + score.techniqueScore + score.communicationScore + score.diagnosisScore + score.treatmentScore)
-            .coerceIn(0, 100)
+            .distinct()
         return score.copy(
-            coverageScore = coverage,
-            totalScore = total,
-            coveredPoints = sanitizedCovered,
-            missedQuestions = missed,
-            evidence = evidence.map { ScoreEvidence(it.question, it.messageIndexes) },
+            coverageScore = rule.coverage,
+            techniqueScore = rule.technique,
+            communicationScore = rule.communication,
+            diagnosisScore = rule.diagnosis,
+            treatmentScore = rule.treatment,
+            totalScore = rule.total,
+            coveredPoints = coveredPoints,
+            missedQuestions = rule.missedQuestions.distinct(),
+            improvements = (score.improvements + rule.notes).distinct(),
+            evidence = rule.evidence,
+            diagnosisClues = rule.diagnosisClues,
+            isLegacy = false,
         )
-    }
-
-    /**
-     * 校验模型给出的证据编号：编号必须指向评分转写中真实存在的学生发言，
-     * 全部编号无效时丢弃该条覆盖点，部分无效时仅去掉无效编号，避免“引用编号不存在”被当作有效证据。
-     */
-    private fun sanitizeReference(point: String, messages: List<ChatMessage>): String? {
-        val refs = Regex("\\[(\\d+)]").findAll(point).toList()
-        if (refs.isEmpty()) return point
-        val transcript = transcriptEntries(messages)
-        val valid = refs.filter { match ->
-            val index = match.groupValues[1].toIntOrNull() ?: return@filter false
-            index in 1..transcript.size &&
-                isDoctorEvidence(index - 1, transcript[index - 1])
-        }
-        if (valid.isEmpty()) return null
-        var cleaned = point
-        refs.filterNot { it in valid }.forEach { cleaned = cleaned.replace(it.value, "") }
-        return cleaned.trim()
-    }
-
-    private fun related(left: String, right: String): Boolean {
-        val leftTerms = Regex("[\\u4e00-\\u9fff]{2,}").findAll(left).map { it.value }.toList()
-        return leftTerms.any { term -> term.length >= 2 && right.contains(term) }
     }
 }
 

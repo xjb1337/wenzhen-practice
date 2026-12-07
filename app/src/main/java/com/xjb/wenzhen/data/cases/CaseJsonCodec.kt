@@ -10,6 +10,8 @@ import java.util.UUID
 class CaseParseException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 object CaseJsonCodec {
+    private val listSplitPattern = Regex("[\\n；;、]")
+
     fun encode(medicalCase: MedicalCase): String = JSONObject().apply {
         put("id", medicalCase.id)
         put("title", medicalCase.title)
@@ -168,7 +170,7 @@ object CaseJsonCodec {
                 }
             }
             if (value is String && value.isNotBlank()) {
-                return value.split(Regex("[\\n；;、]"))
+                return value.split(listSplitPattern)
                     .map { it.trim().removePrefix("-") }
                     .filter { it.isNotEmpty() }
             }
