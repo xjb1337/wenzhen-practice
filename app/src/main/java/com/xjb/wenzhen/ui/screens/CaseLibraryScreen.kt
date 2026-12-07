@@ -50,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,18 +119,24 @@ fun CaseLibraryScreen(
     var pendingDeleteCaseId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val normalizedQuery = searchQuery.trim()
-    val visibleCases = cases.filter { medicalCase ->
-        val filterMatch = when (libraryFilter) {
-            CaseLibraryFilter.ALL -> true
-            CaseLibraryFilter.FAVORITE -> medicalCase.id in favoriteCaseIds
-            CaseLibraryFilter.AI -> medicalCase.isAiGenerated || medicalCase.id in savedCaseIds
+    val visibleCases = remember(cases, libraryFilter, normalizedQuery, favoriteCaseIds, savedCaseIds) {
+        if (libraryFilter == CaseLibraryFilter.ALL && normalizedQuery.isEmpty()) {
+            cases
+        } else {
+            cases.filter { medicalCase ->
+                val filterMatch = when (libraryFilter) {
+                    CaseLibraryFilter.ALL -> true
+                    CaseLibraryFilter.FAVORITE -> medicalCase.id in favoriteCaseIds
+                    CaseLibraryFilter.AI -> medicalCase.isAiGenerated || medicalCase.id in savedCaseIds
+                }
+                val queryMatch = normalizedQuery.isEmpty() ||
+                    medicalCase.title.contains(normalizedQuery, ignoreCase = true) ||
+                    medicalCase.department.contains(normalizedQuery, ignoreCase = true) ||
+                    medicalCase.patientSummary.contains(normalizedQuery, ignoreCase = true) ||
+                    medicalCase.openingLine.contains(normalizedQuery, ignoreCase = true)
+                filterMatch && queryMatch
+            }
         }
-        val queryMatch = normalizedQuery.isEmpty() ||
-            medicalCase.title.contains(normalizedQuery, ignoreCase = true) ||
-            medicalCase.department.contains(normalizedQuery, ignoreCase = true) ||
-            medicalCase.patientSummary.contains(normalizedQuery, ignoreCase = true) ||
-            medicalCase.openingLine.contains(normalizedQuery, ignoreCase = true)
-        filterMatch && queryMatch
     }
 
     Scaffold(
@@ -409,17 +416,22 @@ private fun DepartmentFilterRow(
 ) {
     // 内置 30 科室（Departments.all，含「全部」）固定展示；AI 生成的「仅 AI 专属」科室
     // 不在 Departments.all 中，只有真正生成过病例才补进筛选行，避免出现 0 例空 chip。
-    val extraDepartments = allCases
-        .map { it.department }
-        .filter { it.isNotBlank() && it != Departments.ALL && it !in Departments.all }
-        .distinct()
-        .sorted()
-    val departmentItems = Departments.all + extraDepartments
+    val departmentItems = remember(allCases) {
+        val builtInSet = Departments.all.toHashSet()
+        val extraDepartments = allCases
+            .asSequence()
+            .map { it.department }
+            .filter { it.isNotBlank() && it != Departments.ALL && it !in builtInSet }
+            .distinct()
+            .sorted()
+            .toList()
+        if (extraDepartments.isEmpty()) Departments.all else Departments.all + extraDepartments
+    }
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(end = 4.dp),
     ) {
-        items(departmentItems) { department ->
+        items(departmentItems, key = { it }) { department ->
             FilterChip(
                 selected = selectedDepartment == department,
                 onClick = { onDepartmentSelected(department) },

@@ -49,7 +49,7 @@ enum class PatientPersonality(
     );
 
     fun availableFor(age: String): Boolean {
-        val number = Regex("\\d+").find(age)?.value?.toIntOrNull()
+        val number = AGE_DIGITS_REGEX.find(age)?.value?.toIntOrNull()
         return when (this) {
             ELDERLY -> number != null && number >= 60
             IMPATIENT -> number == null || number >= 14
@@ -166,3 +166,5 @@ object Departments {
         ALLERGY,
     )
 }
+
+private val AGE_DIGITS_REGEX = Regex("\\d+")

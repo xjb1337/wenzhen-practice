@@ -26,6 +26,8 @@ data class ReferenceCarePlan(
  * 这样同一病例在在线/离线、首次结果/历史详情中的方案保持一致。
  */
 object ReferenceCarePlanBuilder {
+    private val itemSplitPattern = Regex("[；;\\n]")
+
     private const val MISSING_TREATMENT = "病例资料未提供明确的治疗与用药信息，请结合带教老师意见复盘。"
     private const val MISSING_PRECAUTIONS = "病例资料未提供明确的随访安排，请结合带教老师意见确认。"
 
@@ -80,7 +82,7 @@ object ReferenceCarePlanBuilder {
     }
 
     private fun splitExamItems(raw: String): List<String> =
-        raw.split(Regex("[；;\\n]"))
+        raw.split(itemSplitPattern)
             .map(String::trim)
             .filter(String::isNotEmpty)
             .ifEmpty { listOf("病例资料未提供检查结果。") }

@@ -23,6 +23,19 @@ object RecordParser {
 
     private const val MISSING = "未问及"
 
+    private val aliasToSection: Map<String, Section> = buildMap {
+        Section.values().forEach { section ->
+            section.aliases.forEach { alias -> put(alias, section) }
+        }
+    }
+
+    private val headingPattern: Regex = run {
+        val alternation = aliasToSection.keys
+            .sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) }
+        Regex("^\\s*(?:[-•]\\s*)?(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(?:\\d+[.、]\\s*)?($alternation)(?:\\s*\\*\\*)?\\s*(?:[:：]\\s*(.*))?$")
+    }
+
     fun parse(
         raw: String,
         fallbackDiagnosis: String = "",
@@ -60,12 +73,6 @@ object RecordParser {
 
         if (!foundHeading) {
             throw RecordParseException("病历格式不完整，未识别到规定的小节标题，请重试。")
-        }
-
-        contents.forEach { (_, value) ->
-            val trimmed = value.toString().trim()
-            value.clear()
-            value.append(trimmed)
         }
 
         val normalized = Section.values().associateWith { section ->
@@ -112,17 +119,8 @@ object RecordParser {
     }
 
     private fun matchHeading(line: String): Pair<Section, String?>? {
-        Section.values().forEach { section ->
-            section.aliases.forEach { alias ->
-                val pattern = Regex(
-                    "^\\s*(?:[-•]\\s*)?(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(?:\\d+[.、]\\s*)?${Regex.escape(alias)}(?:\\s*\\*\\*)?\\s*(?:[:：]\\s*(.*))?$"
-                )
-                val match = pattern.matchEntire(line)
-                if (match != null) {
-                    return section to match.groupValues.getOrNull(1)
-                }
-            }
-        }
-        return null
+        val match = headingPattern.matchEntire(line) ?: return null
+        val section = aliasToSection[match.groupValues[1]] ?: return null
+        return section to match.groupValues.getOrNull(2)
     }
 }

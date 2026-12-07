@@ -3,6 +3,7 @@ package com.xjb.wenzhen.domain
 import com.xjb.wenzhen.data.model.ChatMessage
 import com.xjb.wenzhen.data.model.MedicalCase
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 
 data class QuestionEvidence(
     val question: String,
@@ -85,16 +86,22 @@ object QuestionCoverageAnalyzer {
         }
     }
 
+    private val matchTermsCache = ConcurrentHashMap<List<String>, List<QuestionMatchTerms>>()
+
     internal fun matchTerms(medicalCase: MedicalCase): List<QuestionMatchTerms> {
+        val cacheKey = medicalCase.keyQuestions
+        matchTermsCache[cacheKey]?.let { return it }
         val specs = KeyQuestionCatalog.of(medicalCase)
         val candidates = specs.map { spec ->
             (spec.keywords + spec.synonyms).map(::normalizedInterviewText).distinct()
         }
-        val documentFrequency = candidates
-            .flatMap { it.distinct() }
-            .groupingBy { it }
-            .eachCount()
-        return specs.mapIndexed { index, spec ->
+        val documentFrequency = HashMap<String, Int>(candidates.size * 4)
+        for (list in candidates) {
+            for (term in list) {
+                documentFrequency[term] = (documentFrequency[term] ?: 0) + 1
+            }
+        }
+        val result = specs.mapIndexed { index, spec ->
             val distinctive = candidates[index].filter { documentFrequency[it] == 1 }
             val keywords = distinctive.ifEmpty { spec.keywords.map(::normalizedInterviewText) }
                 .sortedByDescending { it.length }
@@ -104,6 +111,9 @@ object QuestionCoverageAnalyzer {
                 verbatim = normalizedInterviewText(spec.text),
             )
         }
+        if (matchTermsCache.size >= 128) matchTermsCache.clear()
+        matchTermsCache[cacheKey] = result
+        return result
     }
 }
 

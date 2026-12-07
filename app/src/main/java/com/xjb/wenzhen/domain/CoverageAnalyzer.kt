@@ -117,13 +117,15 @@ object CoverageAnalyzer {
                 TopicCoverage(
                     topic = topic,
                     covered = keywords[topic].orEmpty().any { keyword ->
-                        text.contains(keyword.lowercase())
+                        text.contains(keyword)
                     },
                 )
             },
         )
     }
 
+    private val digitsPattern = Regex("\\d+")
+
     private fun ageInYears(age: String?): Int? = age
-        ?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
+        ?.let { digitsPattern.find(it)?.value?.toIntOrNull() }
 }

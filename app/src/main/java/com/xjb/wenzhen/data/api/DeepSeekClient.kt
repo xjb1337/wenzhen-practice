@@ -336,15 +336,15 @@ class DeepSeekClient(
     private fun retryDelayMillis(attempt: Int, error: LlmException): Long =
         (error.retryAfterMillis ?: (800L * attempt)).coerceIn(0L, 10_000L)
 
+    private val longRunningHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(LONG_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(LONG_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
+
     private fun httpClientFor(config: LlmConfig): OkHttpClient =
-        if (config.thinkingLevel == ThinkingLevel.MAX) {
-            httpClient.newBuilder()
-                .readTimeout(LONG_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .callTimeout(LONG_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .build()
-        } else {
-            httpClient
-        }
+        if (config.thinkingLevel == ThinkingLevel.MAX) longRunningHttpClient else httpClient
 
     private fun completionUrl(config: LlmConfig): String {
         val base = config.baseUrl.trim().ifBlank { "https://api.deepseek.com" }.trimEnd('/')
